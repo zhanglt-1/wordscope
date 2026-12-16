@@ -563,6 +563,7 @@
         <option value="deepseek-chat">deepseek-chat</option>
       </select>
     </div>
+    <label class="checkbox-line" style="margin:2px 0 6px"><input type="checkbox" id="autoSpeakInput" checked /> 复习时自动朗读英文单词</label>
     <p class="note">首次使用请填写自己的 DeepSeek 密钥（platform.deepseek.com 获取）。密钥仅保存在本机浏览器 localStorage，不会上传到代码仓库；清除浏览器数据会一并清除。单词查询可走本地必应代理或开源词典，无需密钥；只有词组查询与 AI 兜底需要密钥。</p>
     <div class="modal-actions">
       <button class="btn ghost" id="cancelSettings">取消</button>
@@ -591,6 +592,8 @@ const store = {
   set key(v){ localStorage.setItem('ws_key', v); },
   get model(){ return localStorage.getItem('ws_model') || 'deepseek-flash'; },
   set model(v){ localStorage.setItem('ws_model', v); },
+  get autoSpeak(){ return localStorage.getItem('ws_autospeak') !== '0'; },  // 默认开启
+  set autoSpeak(v){ localStorage.setItem('ws_autospeak', v?'1':'0'); },
   get bank(){ try{ return JSON.parse(localStorage.getItem('ws_bank')||'[]'); }catch(e){ return []; } },
   set bank(v){ localStorage.setItem('ws_bank', JSON.stringify(v)); }
 };
@@ -690,6 +693,8 @@ function startReview(forceAll){
   showQuestion();
 }
 function closeReview(){
+  clearTimeout(rv?.speakTimer);
+  if('speechSynthesis' in window) speechSynthesis.cancel();
   $('reviewOverlay').classList.remove('show'); rv=null;
   renderBank(); updateReviewBadge();
   if(current) renderResult(current);
@@ -742,6 +747,13 @@ function showQuestion(){
   $('rvSkip').onclick=()=>{ rv.idx++; showQuestion(); };
   $('rvSpeak').onclick=()=>speak(w.word,'');
   document.querySelectorAll('.opt').forEach(b=>b.onclick=()=>answer(+b.dataset.i));
+  /* 出题后自动朗读英文（设置可关闭）：短延迟确保浏览器手势上下文可用 */
+  if(store.autoSpeak){
+    clearTimeout(rv.speakTimer);
+    rv.speakTimer=setTimeout(()=>{
+      if(rv && rv.cur===w && store.autoSpeak) speak(w.word,'');
+    }, 260);
+  }
 }
 function answer(i){
   if(!rv||rv.answered) return;
@@ -1645,12 +1657,17 @@ $('clearBtn').addEventListener('click',()=>{
 });
 
 $('settingsBtn').addEventListener('click',()=>{
-  $('keyInput').value=store.key; $('modelInput').value=store.model; $('settingsOverlay').classList.add('show');
+  $('keyInput').value=store.key; $('modelInput').value=store.model;
+  $('autoSpeakInput').checked=store.autoSpeak;
+  $('settingsOverlay').classList.add('show');
 });
 $('cancelSettings').addEventListener('click',()=>$('settingsOverlay').classList.remove('show'));
 $('saveSettings').addEventListener('click',()=>{
   store.key=$('keyInput').value.trim(); store.model=$('modelInput').value;
+  store.autoSpeak=$('autoSpeakInput').checked;
   $('settingsOverlay').classList.remove('show'); toast('设置已保存');
+  // 若正在复习中关闭了自动朗读，停止当前朗读
+  if(!store.autoSpeak && 'speechSynthesis' in window) speechSynthesis.cancel();
 });
 $('settingsOverlay').addEventListener('click',e=>{ if(e.target===$('settingsOverlay')) $('settingsOverlay').classList.remove('show'); });
 
