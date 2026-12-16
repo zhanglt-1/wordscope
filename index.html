@@ -214,6 +214,10 @@
   .rv-next-icon:hover{transform:translateY(-1px) scale(1.05);box-shadow:0 8px 20px rgba(91,108,255,.5)}
   .rv-next-icon:active{transform:scale(.94)}
   .rv-next-hint{font-size:11px;color:var(--muted)}
+  .wd-loading{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);
+    background:#f8f9fd;border:1px solid var(--line);border-radius:9px;padding:8px 11px;margin-top:12px}
+  .wd-spin{width:13px;height:13px;border:2px solid var(--brand-soft);border-top-color:var(--brand);
+    border-radius:50%;animation:spin .8s linear infinite;flex:none}
   .rv-done{text-align:center;padding:40px 24px}
   .rv-done .big{font-size:44px}
   .rv-stat{display:flex;justify-content:center;gap:10px;margin:18px 0;flex-wrap:wrap}
@@ -859,10 +863,76 @@ function wordDetailSections(w){
         <div class="en">${esc(x.en)}</div>${x.zh?`<div class="zh">${esc(x.zh)}</div>`:''}</div>`).join('')
     : '';
   return `<div class="sect-t">释义</div><div class="defs">${defs}</div>
-    ${forms?`<div class="sect-t">词形变化（同一词性）</div><div>${forms}</div>`:''}
-    ${fam?`<div class="sect-t">同根词（其他词性）</div><div>${fam}</div>`:''}
-    ${exs?`<div class="sect-t">例句</div><div>${exs}</div>`:''}
+    <div class="sect-t">词形变化（同一词性）</div><div>${forms || '<span style="color:var(--muted)">无词形变化</span>'}</div>
+    <div class="sect-t">同根词（其他词性）</div><div>${fam || '<span style="color:var(--muted)">无同根词</span>'}</div>
+    <div class="sect-t">例句</div><div>${exs || '<span style="color:var(--muted)">暂无例句</span>'}</div>
     ${w.tip?`<div class="sect-t">记忆提示</div><div class="tip">💡 ${esc(w.tip)}</div>`:''}`;
+}
+/* 词库旧条目/批量导入条目可能只有简版释义：答错详情页缺音标/词形/同根词/例句时自动查询补全 */
+function wordNeedsDetail(w){
+  const hasDef=(w.definitions||[]).some(d=>d&&String(d.meaning||'').trim());
+  return !hasDef || !w.phonetic_us || !(w.forms||[]).length || !(w.family||[]).length || !(w.examples||[]).length;
+}
+function mergeWordDetails(t, r){
+  let changed=false;
+  if(r.phonetic_us && !t.phonetic_us){ t.phonetic_us=r.phonetic_us; changed=true; }
+  if(r.phonetic_uk && !t.phonetic_uk){ t.phonetic_uk=r.phonetic_uk; changed=true; }
+  const hasDef=(t.definitions||[]).some(d=>d&&String(d.meaning||'').trim());
+  const noPos=!(t.definitions||[]).some(d=>d&&normPos(d.pos));
+  const rDefs=(r.definitions||[]).filter(d=>d&&String(d.meaning||'').trim());
+  if(!rDefs.length){} // 无需补充释义
+  else if(!hasDef){ t.definitions=rDefs.map(d=>({pos:d.pos||'',meaning:d.meaning||'',...(d.enText?{enText:d.enText}:{})})); changed=true; }
+  else if(noPos && (t.definitions||[]).length<=1 && rDefs.some(d=>normPos(d.pos))){
+    // 批量导入的简版释义：查询结果带词性时替换为更完整的分词性释义
+    t.definitions=rDefs.map(d=>({pos:d.pos||'',meaning:d.meaning||'',...(d.enText?{enText:d.enText}:{})})); changed=true;
+  }
+  if(!(t.forms||[]).length && (r.forms||[]).length){ t.forms=r.forms; changed=true; }
+  if(!(t.family||[]).length && (r.family||[]).length){ t.family=r.family; changed=true; }
+  if(!(t.examples||[]).length && (r.examples||[]).length){ t.examples=r.examples; changed=true; }
+  if(r.tip && !t.tip){ t.tip=r.tip; changed=true; }
+  if(r.source && !t.source){ t.source=r.source; changed=true; }
+  if(r.zhReady && !t.zhReady){ t.zhReady=true; changed=true; }
+  return changed;
+}
+async function fetchRichWord(word){
+  const oldAudio=audioUrls;
+  try{
+    if(isPhrase(word)) return store.key ? await lookupAI(word) : null;
+    if(await pingBing()){
+      const r=await lookupBing(word);
+      if(r) return r;
+    }
+    return await lookupFree(word);
+  }catch(e){ return null; }
+  finally{ audioUrls=oldAudio; }
+}
+async function enrichWrongDetail(w){
+  if(!rv) return;
+  const key=norm(w.word);
+  if(!rv.detailTried) rv.detailTried=new Set();
+  if(rv.detailTried.has(key)) return;
+  rv.detailTried.add(key);
+  let changed=false;
+  try{
+    const rich=await fetchRichWord(w.word);
+    if(rich && mergeWordDetails(w,rich)) changed=true;
+    // 必应不可用或仍缺词形/同根词时，如设置了 API Key 用 AI 补全一次
+    if((!(w.forms||[]).length || !(w.family||[]).length) && store.key){
+      try{
+        const ai=await lookupAI(w.word);
+        if(ai && mergeWordDetails(w,ai)) changed=true;
+      }catch(e){}
+    }
+  }catch(e){}
+  if(changed){
+    const bank=store.bank;
+    const i=bank.findIndex(x=>norm(x.word)===key);
+    if(i>=0){ bank[i]=w; store.bank=bank; }
+    renderBank();
+    if(rv && rv.cur===w && document.querySelector('.rv-detail') && !document.querySelector('.opt')) showWrongDetail(w);
+  }else{
+    const l=$('wdLoading'); if(l) l.remove();
+  }
 }
 function showWrongDetail(w){
   if(!rv) return;
@@ -885,6 +955,7 @@ function showWrongDetail(w){
         </div>
         <button class="btn ghost sm" id="wdSay" title="朗读单词">${ICON_SPEAK.replace('viewBox','class="ic" viewBox')} 朗读</button>
       </div>
+      ${(wordNeedsDetail(w) && !(rv.detailTried && rv.detailTried.has(norm(w.word)))) ? '<div class="wd-loading" id="wdLoading"><span class="wd-spin"></span>正在查询补全音标、词形、同根词与例句…</div>' : ''}
       ${wordDetailSections(w)}
     </div>
     <div class="rv-foot center">
@@ -895,6 +966,7 @@ function showWrongDetail(w){
   $('rvNext').onclick=()=>{ rv.idx++; showQuestion(); };
   document.querySelectorAll('.rv-detail .play, #wdSay').forEach(b=>b.addEventListener('click',()=>speak(w.word,'',b)));
   document.querySelectorAll('.rv-detail .sp').forEach(b=>b.addEventListener('click',()=>speak(b.dataset.en,'',b)));
+  if(wordNeedsDetail(w) && !(rv.detailTried && rv.detailTried.has(norm(w.word)))) enrichWrongDetail(w);
 }
 function showDone(){
   const total=rv.stats.n, ok=rv.stats.ok, rate=total?Math.round(ok/total*100):0;
