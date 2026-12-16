@@ -170,13 +170,14 @@
   .modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
 
   /* review modal */
-  .rv-modal{max-width:560px;padding:0;overflow:hidden}
-  .rv-top{padding:18px 24px 14px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+  .rv-modal{max-width:560px;padding:0;overflow:hidden;display:flex;flex-direction:column;max-height:88vh}
+  .rv-top{padding:18px 24px 14px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex:none}
   .rv-top h3{margin:0;font-size:17px}
   .rv-top .meta{font-size:12px;color:var(--muted);margin-top:2px}
-  .rv-bar{height:5px;background:var(--line);margin:0 24px;border-radius:3px;overflow:hidden}
+  .rv-top > .btn{white-space:nowrap;flex:none}
+  .rv-bar{height:5px;background:var(--line);margin:0 24px;border-radius:3px;overflow:hidden;flex:none}
   .rv-bar i{display:block;height:100%;background:linear-gradient(90deg,var(--brand),var(--brand2));width:0;transition:.25s}
-  .rv-body{padding:22px 24px 8px}
+  .rv-body{padding:22px 24px 8px;overflow-y:auto;flex:1;min-height:0}
   .rv-word{font-size:36px;font-weight:800;text-align:center;margin:0;word-break:break-word}
   .rv-ph{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;
     color:var(--muted);font-size:14px;margin-top:8px;min-height:44px}
@@ -197,8 +198,22 @@
   .rv-fb{margin-top:16px;border-radius:12px;padding:12px 15px;font-size:13px;display:none}
   .rv-fb.ok{display:block;background:#f0fdf4;border:1px solid #bbf7d0;color:#166534}
   .rv-fb.no{display:block;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412}
-  .rv-foot{padding:14px 24px 22px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+  .rv-foot{padding:14px 24px 22px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex:none}
   .rv-next{display:none}
+  /* 答错后弹出的单词详情页 */
+  .rv-detail{padding:6px 24px 10px;overflow-y:auto;flex:1;min-height:0}
+  .rv-detail .word{font-size:28px}
+  .rv-detail .r-head{align-items:center}
+  .rv-detail .sect-t:first-of-type{margin-top:16px}
+  .rv-foot.center{flex-direction:column;gap:6px;justify-content:center;padding-top:10px;border-top:1px solid var(--line);background:#fff}
+  .rv-next-icon{width:54px;height:54px;padding:0;border:none;border-radius:50%;cursor:pointer;
+    background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;display:grid;place-items:center;
+    box-shadow:0 6px 16px rgba(91,108,255,.4), inset 0 1px 0 rgba(255,255,255,.3);
+    transition:transform .15s, box-shadow .15s}
+  .rv-next-icon svg{width:24px;height:24px;display:block;pointer-events:none}
+  .rv-next-icon:hover{transform:translateY(-1px) scale(1.05);box-shadow:0 8px 20px rgba(91,108,255,.5)}
+  .rv-next-icon:active{transform:scale(.94)}
+  .rv-next-hint{font-size:11px;color:var(--muted)}
   .rv-done{text-align:center;padding:40px 24px}
   .rv-done .big{font-size:44px}
   .rv-stat{display:flex;justify-content:center;gap:10px;margin:18px 0;flex-wrap:wrap}
@@ -343,7 +358,9 @@
     /* 复习弹窗：宽度留边、内容可滚动，避免超出屏幕 */
     .overlay{padding:12px;align-items:center}
     .modal,.rv-modal{max-width:100%;padding:18px;max-height:calc(100vh - 24px);overflow-y:auto}
-    .rv-modal{padding:0}
+    .rv-modal{padding:0;overflow:hidden}
+    .rv-detail{padding:4px 16px 8px}
+    .rv-detail .word{font-size:24px}
     .rv-top{padding:16px 18px 12px}
     .rv-bar{margin:0 18px}
     .rv-body{padding:18px 18px 6px}
@@ -602,6 +619,7 @@ const API_URL = "https://api.deepseek.com/chat/completions";
 const DICT_URL = "https://api.dictionaryapi.dev/api/v2/entries/en/";
 const BING_PROXY = "http://127.0.0.1:8765";   // 本地必应词典代理地址
 let bingAvailable = null;   // 代理可用性缓存：null 未知 / true 可用 / false 不可用
+const ICON_NEXT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M12.5 5.5 19 12l-6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_SPEAK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.2v5.6h3.3L12 19V5L7.3 9.2H4z" fill="currentColor"/><path d="M15.2 8.7a4.7 4.7 0 0 1 0 6.6M17.9 6.1a8.3 8.3 0 0 1 0 11.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 
 const store = {
@@ -797,21 +815,86 @@ function answer(i){
     }
   }
   store.bank=bank;
+  updateReviewBadge(); renderBank();
+  if(current && norm(current.word)===norm(w.word)) renderResult(current);
+  if(!ok){ showWrongDetail(w); return; }
   document.querySelectorAll('.opt').forEach((b,j)=>{
     b.disabled=true;
     if(rv.opts[j].ok) b.classList.add('correct');
     else if(j===i) b.classList.add('wrong');
   });
   const fb=$('rvFb');
-  fb.className='rv-fb '+(ok?'ok':'no');
-  fb.innerHTML=ok
-    ? '✅ 回答正确！下次复习：<b>'+nextLabel+'</b>后（阶段 '+(t?.sr.stage||1)+'）'
-    : '❌ 回答错误。正确释义：<b>'+esc(primaryMeaning(w))+'</b>。已重置到阶段 1，本轮稍后会再考一次。';
+  fb.className='rv-fb ok';
+  fb.innerHTML='✅ 回答正确！下次复习：<b>'+nextLabel+'</b>后（阶段 '+(t?.sr.stage||1)+'）';
   $('rvNext').style.display='inline-block';
   $('rvSkip').style.display='none';
   $('rvNext').onclick=()=>{ rv.idx++; showQuestion(); };
-  updateReviewBadge(); renderBank();
-  if(current && norm(current.word)===norm(w.word)) renderResult(current);
+}
+/* 答错时：在当前复习弹窗内展示该单词的查询详情页，底部放一个「下一个」图标按钮 */
+function wordDetailSections(w){
+  const defs = (w.definitions||[]).some(d=>d&&d.meaning)
+    ? w.definitions.map(d=>`<div class="def"><span class="pos">${esc(normPos(d.pos))}</span><span class="zh">${esc(d.meaning||'')}${d.enText?`<div class="en-sub">${esc(d.enText)}</div>`:''}</span></div>`).join('')
+    : '<span style="color:var(--muted)">暂无释义</span>';
+  const rawForms = w.forms || [];
+  const groups = rawForms.length && rawForms.some(g=>g && Array.isArray(g.items))
+    ? rawForms
+    : (rawForms.length ? [{pos:'', meaning:'', items:rawForms.map(f=>({label:f.label||'', value:f.value||''}))}] : []);
+  const forms = groups.length
+    ? groups.map(g=>{
+        const title = g.pos
+          ? `<h4><span class="pos-pill">${esc(normPos(g.pos))}</span>${g.meaning?`<span class="mean">${esc(g.meaning)}</span>`:''}</h4>`
+          : '';
+        const cards = (g.items||[]).map(f=>`<div class="form"><div class="l">${esc(f.label)}</div><div class="v">${esc(f.value)}</div></div>`).join('');
+        return `<div class="form-group">${title}<div class="forms">${cards}</div></div>`;
+      }).join('')
+    : '';
+  const fam = (w.family||[]).length
+    ? w.family.map(f=>`<div class="fam-row">
+        <span class="fam-pos">${esc(normPos(f.pos))}</span><span class="fam-arrow">→</span>
+        <span class="fam-w">${esc(f.word)}</span><span class="fam-m">${esc(f.meaning)}</span></div>`).join('')
+    : '';
+  const exs = (w.examples||[]).length
+    ? w.examples.map(x=>`<div class="ex">
+        <button class="sp" title="朗读例句" aria-label="朗读例句" data-en="${esc(x.en)}">${ICON_SPEAK}</button>
+        <div class="en">${esc(x.en)}</div>${x.zh?`<div class="zh">${esc(x.zh)}</div>`:''}</div>`).join('')
+    : '';
+  return `<div class="sect-t">释义</div><div class="defs">${defs}</div>
+    ${forms?`<div class="sect-t">词形变化（同一词性）</div><div>${forms}</div>`:''}
+    ${fam?`<div class="sect-t">同根词（其他词性）</div><div>${fam}</div>`:''}
+    ${exs?`<div class="sect-t">例句</div><div>${exs}</div>`:''}
+    ${w.tip?`<div class="sect-t">记忆提示</div><div class="tip">💡 ${esc(w.tip)}</div>`:''}`;
+}
+function showWrongDetail(w){
+  if(!rv) return;
+  const pct=Math.round((rv.idx+1)/rv.queue.length*100);
+  $('reviewModal').innerHTML=`
+    <div class="rv-top">
+      <div><h3>❌ 回答错误</h3>
+        <div class="meta">第 ${rv.idx+1} / ${rv.queue.length} 个 · 已重置到阶段 1，本轮稍后会再考一次</div></div>
+      <button class="btn ghost sm" id="rvExit">退出</button>
+    </div>
+    <div class="rv-bar"><i style="width:${pct}%"></i></div>
+    <div class="rv-detail">
+      <div class="r-head">
+        <div>
+          <h2 class="word">${esc(w.word)}</h2>
+          <div class="phonetics">
+            ${w.phonetic_us?`<span class="ph"><span class="tag">美</span>${esc(w.phonetic_us)}<button class="play" title="朗读美式发音" aria-label="朗读美式发音" data-wd="us">${ICON_SPEAK}</button></span>`:''}
+            ${w.phonetic_uk?`<span class="ph"><span class="tag">英</span>${esc(w.phonetic_uk)}<button class="play" title="朗读英式发音" aria-label="朗读英式发音" data-wd="uk">${ICON_SPEAK}</button></span>`:''}
+          </div>
+        </div>
+        <button class="btn ghost sm" id="wdSay" title="朗读单词">${ICON_SPEAK.replace('viewBox','class="ic" viewBox')} 朗读</button>
+      </div>
+      ${wordDetailSections(w)}
+    </div>
+    <div class="rv-foot center">
+      <button class="rv-next-icon" id="rvNext" title="下一个（Enter）" aria-label="下一个">${ICON_NEXT}</button>
+      <span class="rv-next-hint">下一个（Enter）</span>
+    </div>`;
+  $('rvExit').onclick=closeReview;
+  $('rvNext').onclick=()=>{ rv.idx++; showQuestion(); };
+  document.querySelectorAll('.rv-detail .play, #wdSay').forEach(b=>b.addEventListener('click',()=>speak(w.word,'',b)));
+  document.querySelectorAll('.rv-detail .sp').forEach(b=>b.addEventListener('click',()=>speak(b.dataset.en,'',b)));
 }
 function showDone(){
   const total=rv.stats.n, ok=rv.stats.ok, rate=total?Math.round(ok/total*100):0;
