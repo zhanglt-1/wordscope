@@ -1340,10 +1340,13 @@ function renderDayBars(){
   const el=$('dayBars'); if(!el) return;
   const base=new Date(); base.setHours(0,0,0,0);
   const wd=['周日','周一','周二','周三','周四','周五','周六'];
+  const dues=store.bank.map(w=>w.sr?.due||0).filter(Boolean);
   const data=[];
   for(let i=0;i<7;i++){
     const d=new Date(base.getTime()+i*86400000), end=d.getTime()+86400000;
-    const n=store.bank.filter(w=>{ const due=w.sr?.due||0; return due>=d.getTime() && due<end; }).length;
+    /* 今天：把逾期未复习的词（due < 今天0点）一并计入，真正反映"今天要复习多少" */
+    const lo = i===0 ? -Infinity : d.getTime();
+    const n=dues.filter(due=> due>=lo && due<end).length;
     data.push({n, lb:i===0?'今天':wd[d.getDay()]});
   }
   const max=Math.max(1,...data.map(x=>x.n));
@@ -1357,9 +1360,12 @@ const calState = { review:null, plan:null };   // {y, m}
 
 function dueDateMap(){
   const m={};
+  const todayStart=new Date(); todayStart.setHours(0,0,0,0);
+  const todayKey=dateStr(todayStart);
   store.bank.forEach(w=>{
     const due=w.sr?.due; if(!due) return;
-    const k=dateStr(new Date(due));
+    /* 逾期未复习的词归到"今天"，与柱状图/角标口径一致 */
+    const k = due < todayStart.getTime() ? todayKey : dateStr(new Date(due));
     m[k]=(m[k]||0)+1;
   });
   return m;
