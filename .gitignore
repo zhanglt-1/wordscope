@@ -1,0 +1,21 @@
+# 密钥与凭据（切勿提交）
+api_key
+*.key
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 依赖与临时文件
+node_modules/
+package-lock.json
+_*.js
+_*.png
+
+# WorkBuddy 内部数据
+.workbuddy/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.vscode/
