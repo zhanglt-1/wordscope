@@ -12,6 +12,7 @@
     --shadow:0 6px 24px rgba(30,41,59,.07); --radius:16px;
   }
   *{box-sizing:border-box}
+  html,body{overflow-x:hidden}
   body{margin:0;background:var(--bg);color:var(--ink);
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
     line-height:1.6;-webkit-font-smoothing:antialiased}
@@ -194,8 +195,11 @@
   /* ===== 左右滑动卡片 ===== */
   .tabs{display:flex;gap:5px;align-items:center;background:#fff;border:1px solid var(--line);
     border-radius:14px;padding:6px;box-shadow:var(--shadow);position:sticky;top:10px;z-index:20;margin-bottom:16px}
-  .tab{flex:1;position:relative;padding:10px 6px;border-radius:10px;font-size:14px;font-weight:600;
-    background:transparent;color:var(--muted);white-space:nowrap}
+  .tab{flex:1;min-width:0;position:relative;padding:10px 4px;border-radius:10px;font-size:14px;font-weight:600;
+    background:transparent;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* 手机端用短标签，避免四个标签在窄屏被挤出屏幕 */
+  .tab .tab-l{display:inline}
+  .tab .tab-s{display:none}
   .tab:hover{background:var(--brand-soft);color:var(--brand)}
   .tab.active{background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;box-shadow:0 4px 12px rgba(91,108,255,.28)}
   .tab .review-badge{top:2px;right:4px;box-shadow:0 0 0 2px #fff}
@@ -221,8 +225,8 @@
   .rv-hero p{color:var(--muted);font-size:13px;margin:0 auto 20px;max-width:520px}
   .rv-overview{margin-top:20px;border-top:1px solid var(--line);padding-top:16px}
   .rv-overview h3{font-size:14px;margin:0 0 12px}
-  .day-bars{display:flex;gap:8px;align-items:flex-end;justify-content:center;height:96px;flex-wrap:wrap}
-  .day-bar{width:46px;text-align:center}
+  .day-bars{display:flex;gap:8px;align-items:flex-end;justify-content:center;height:96px}
+  .day-bar{flex:1;max-width:52px;min-width:0;text-align:center}
   .day-bar .col{width:100%;background:linear-gradient(180deg,var(--brand),var(--brand2));
     border-radius:6px 6px 2px 2px;min-height:3px;margin:0 auto 5px;transition:.3s}
   .day-bar .num{font-size:11px;font-weight:700;color:var(--brand)}
@@ -304,6 +308,51 @@
   .cal-detail .wi:hover{border-color:var(--brand);color:var(--brand)}
   .cal-detail .empty{color:var(--muted);font-size:12px}
 
+  /* ===== 手机端适配 ===== */
+  @media(max-width:560px){
+    .wrap{padding:18px 13px 46px}
+    header{margin-bottom:16px;gap:12px}
+    .logo .mark{width:38px;height:38px;font-size:18px}
+    .logo h1{font-size:17px}
+    .logo p{font-size:11px}
+    .head-actions .btn{padding:8px 12px;font-size:12px}
+    /* 短标签 + 均衡分配，彻底消除横向溢出 */
+    .tab{font-size:13px;padding:10px 2px}
+    .tab .tab-l{display:none}
+    .tab .tab-s{display:inline}
+    .tab .review-badge{top:0;right:0;font-size:9px;min-width:15px;height:15px}
+    /* 卡片内边距收紧 */
+    .pad{padding:15px}
+    .word{font-size:27px}
+    /* 复习弹窗：宽度留边、内容可滚动，避免超出屏幕 */
+    .overlay{padding:12px;align-items:center}
+    .modal,.rv-modal{max-width:100%;padding:18px;max-height:calc(100vh - 24px);overflow-y:auto}
+    .rv-modal{padding:0}
+    .rv-top{padding:16px 18px 12px}
+    .rv-bar{margin:0 18px}
+    .rv-body{padding:18px 18px 6px}
+    .rv-word{font-size:30px}
+    .rv-foot{padding:12px 18px 18px}
+    .opt{padding:12px;font-size:14px}
+    /* 日历：格子更紧凑，数字徽章不换行 */
+    .cal{padding:10px}
+    .cal-cell{min-height:44px;padding:4px 1px;gap:2px}
+    .cal-cell .d{font-size:11px}
+    .cal-cell .n{font-size:10px;padding:0 5px;line-height:14px;white-space:nowrap}
+    .cal-nav button{width:26px;height:26px}
+    .day-bars{gap:5px;height:82px}
+    .day-bar .lb{font-size:9px}
+    /* 批量导入排期行在窄屏改为两行 */
+    .sp-head,.sp-row{grid-template-columns:1fr 90px 1fr;gap:6px}
+    .sched-ctrl .f{min-width:100%}
+    .bp-row .w{width:90px}
+    .swipe-hint{font-size:10px}
+  }
+  @media(max-width:360px){
+    .tab{font-size:12px}
+    .logo p{display:none}
+  }
+
   footer{text-align:center;color:#a3a9b6;font-size:11px;margin-top:34px}
 </style>
 </head>
@@ -322,10 +371,10 @@
 
   <!-- 功能标签栏 -->
   <div class="tabs" id="tabs">
-    <button class="tab active" data-i="0">🔍 单词查询</button>
-    <button class="tab" data-i="1">📚 我的词库</button>
-    <button class="tab" data-i="2">🧠 艾宾浩斯复习<span class="review-badge" id="reviewBadge"></span></button>
-    <button class="tab" data-i="3">⬆ 批量导入</button>
+    <button class="tab active" data-i="0"><span class="tab-l">🔍 单词查询</span><span class="tab-s">🔍 查询</span></button>
+    <button class="tab" data-i="1"><span class="tab-l">📚 我的词库</span><span class="tab-s">📚 词库</span></button>
+    <button class="tab" data-i="2"><span class="tab-l">🧠 艾宾浩斯复习</span><span class="tab-s">🧠 复习</span><span class="review-badge" id="reviewBadge"></span></button>
+    <button class="tab" data-i="3"><span class="tab-l">⬆ 批量导入</span><span class="tab-s">⬆ 导入</span></button>
   </div>
 
   <div class="swiper-wrap">
