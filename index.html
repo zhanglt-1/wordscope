@@ -763,14 +763,21 @@ function closeReview(){
   renderBank(); updateReviewBadge();
   if(current) renderResult(current);
 }
+function hasCJK(s){ return /[\u4e00-\u9fa5]/.test(s||''); }
+function zhMeanings(w){
+  return (w.definitions||[]).map(d=>String((d&&d.meaning)||'').trim())
+    .filter(m=>m && m!=='（暂无释义）' && hasCJK(m));
+}
 function primaryMeaning(w){
-  const d=(w.definitions||[]).find(x=>x.meaning && String(x.meaning).trim());
-  return d?String(d.meaning).trim():'（暂无释义）';
+  const ds=(w.definitions||[]).filter(x=>x && String(x.meaning||'').trim());
+  if(!ds.length) return '（暂无释义）';
+  const zh=ds.find(x=>hasCJK(x.meaning));   // 中文释义优先，避免英文释义变成「中文意思」题的答案
+  return String((zh||ds[0]).meaning).trim();
 }
 function makeOptions(w){
   const correct=primaryMeaning(w);
   const others=store.bank.filter(x=>norm(x.word)!==norm(w.word)).map(primaryMeaning)
-    .filter(m=>m!==correct && m!=='（暂无释义）');
+    .filter(m=>m!==correct && m!=='（暂无释义）' && hasCJK(m));   // 干扰项也用中文，防止混入英文泄题
   const pool=[...new Set([...others,...FALLBACK_MEANINGS])].filter(m=>m!==correct);
   pool.sort(()=>Math.random()-0.5);
   const distract=pool.slice(0,3);
@@ -789,12 +796,57 @@ function spellMask(word){
   const pick=new Set(mid.slice(0,holes));
   return { html:a.map((c,i)=>pick.has(i)?'<em>_</em>':c).join(' '), holes:pick.size };
 }
+/* 复习出题前：若词库里的词只有英文释义（免费词典补全失败/批量导入英文），先用免费翻译补全中文再出题，
+   避免「选中文意思」题里出现英文答案。补全失败也照常出题，不阻塞复习流程。 */
+async function ensureReviewChinese(w){
+  if(!w || zhMeanings(w).length) return;
+  if(!rv || rv.zhTried?.has(norm(w.word))) return;
+  if(!rv.zhTried) rv.zhTried=new Set();
+  rv.zhTried.add(norm(w.word));
+  const defs=(w.definitions||[]).filter(d=>d && String(d.meaning||'').trim() && !hasCJK(d.meaning));
+  if(!defs.length) return;
+  try{
+    const zhArr=await freeTranslateAll(defs.map(d=>d.meaning));
+    let changed=false;
+    defs.forEach((d,i)=>{
+      const zh=zhArr[i]||'';
+      if(zh && hasCJK(zh)){ if(!d.enText) d.enText=d.meaning; d.meaning=zh; changed=true; }
+    });
+    if(changed){
+      w.zhReady=true; w.zhEngine=w.zhEngine||'free';
+      const bank=store.bank, i=bank.findIndex(x=>norm(x.word)===norm(w.word));
+      if(i>=0){
+        // store.bank 每次读取都是新对象，w 与 bank[i] 非同一引用；直接覆盖补全后的释义
+        bank[i].definitions=w.definitions.map(d=>({...d}));
+        bank[i].zhReady=true; bank[i].zhEngine=w.zhEngine;
+        store.bank=bank; renderBank();
+      }
+      if(current && norm(current.word)===norm(w.word)) renderResult(current);
+    }
+  }catch(e){}
+}
 function showQuestion(){
   if(!rv) return;
   if(rv.idx>=rv.queue.length){ showDone(); return; }
   const item=rv.queue[rv.idx];
   rv.cur=item.w; rv.answered=false;
-  const w=rv.cur, pct=Math.round(rv.idx/rv.queue.length*100);
+  const w=rv.cur;
+  // 缺中文释义时先异步补全，补完再渲染本题（同一词只尝试一次）
+  if(!zhMeanings(w).length && !(rv.zhTried && rv.zhTried.has(norm(w.word)))){
+    $('reviewModal').innerHTML=`<div class="rv-top"><div><h3>🧠 艾宾浩斯复习</h3>
+      <div class="meta">第 ${rv.idx+1} / ${rv.queue.length} 个</div></div>
+      <button class="btn ghost sm" id="rvExit">退出</button></div>
+      <div class="rv-body" style="text-align:center;padding:60px 20px;color:var(--muted)">
+        <div class="wd-loading" style="justify-content:center"><span class="wd-spin"></span>正在查询中文释义…</div></div>`;
+    $('rvExit').onclick=closeReview;
+    ensureReviewChinese(w).finally(()=>{ if(rv) showQuestion(); });
+    return;
+  }
+  renderQuestion(item);
+}
+function renderQuestion(item){
+  if(!rv) return;
+  const w=item.w, pct=Math.round(rv.idx/rv.queue.length*100);
   const st=w.sr||blankSR();
   const nextLbl=INTERVAL_LABELS[Math.min(st.stage,INTERVAL_LABELS.length-1)];
   // 题型由队列项决定：前段全是四选一（单词+词组），后段才是挖空拼写
