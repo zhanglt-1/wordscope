@@ -1811,10 +1811,15 @@ function speak(text, url, btn){
   }catch(e){}
   tts(text);
 }
+/* 朗读前把词典里的常见缩写展开为完整单词，避免被逐字母念出（sb → somebody） */
+const SPEECH_EXPANSIONS={sb:'somebody',sth:'something',vs:'versus',etc:'etcetera','e.g':'for example','i.e':'that is'};
+function expandForSpeech(text){
+  return String(text||'').replace(/\b(sb|sth|vs|etc|e\.g|i\.e)\b/gi, m=>SPEECH_EXPANSIONS[m.toLowerCase()]||m);
+}
 function tts(text){
   if(!('speechSynthesis' in window)){ toast('当前浏览器不支持朗读'); return; }
   speechSynthesis.cancel();
-  const u=new SpeechSynthesisUtterance(text);
+  const u=new SpeechSynthesisUtterance(expandForSpeech(text));
   u.lang='en-US'; u.rate=.9;
   speechSynthesis.speak(u);
 }
