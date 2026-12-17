@@ -594,7 +594,7 @@
   </div>
   <div class="swipe-hint">← 左右滑动内容区，或点击上方标签切换功能 →</div>
 
-  <footer>四个功能卡片可左右滑动切换 · 单词优先必应词典（需运行 bing_proxy.py）→ 开源词典 → AI 兜底 · 词组用 DeepSeek · 批量导入支持自定义每日背诵排期 · 数据保存在本机 localStorage · 复习按艾宾浩斯记忆曲线安排，四选一与挖空拼写交替出题（可在设置关闭）</footer>
+  <footer>四个功能卡片可左右滑动切换 · 单词优先必应词典（需运行 bing_proxy.py）→ 开源词典 → AI 兜底 · 词组用 DeepSeek · 批量导入支持自定义每日背诵排期 · 数据保存在本机 localStorage · 复习按艾宾浩斯记忆曲线安排，先全部四选一、再统一挖空拼写（可在设置关闭）</footer>
 </div>
 
 <!-- 设置弹窗 -->
@@ -615,7 +615,7 @@
       </select>
     </div>
     <label class="checkbox-line" style="margin:2px 0 6px"><input type="checkbox" id="autoSpeakInput" checked /> 复习时自动朗读英文单词</label>
-    <label class="checkbox-line" style="margin:2px 0 6px"><input type="checkbox" id="spellQuizInput" checked /> 复习时加入挖空拼写题（与四选一交替）</label>
+    <label class="checkbox-line" style="margin:2px 0 6px"><input type="checkbox" id="spellQuizInput" checked /> 复习时加入挖空拼写题（四选一全部做完后统一拼写）</label>
     <p class="note">首次使用请填写自己的 DeepSeek 密钥（platform.deepseek.com 获取）。密钥仅保存在本机浏览器 localStorage，不会上传到代码仓库；清除浏览器数据会一并清除。单词查询可走本地必应代理或开源词典，无需密钥；开源词典结果会自动用免费翻译与词族数据补全中文释义、词形与同根词，同样不用填 Key；只有词组查询与 AI 兜底需要密钥。</p>
     <div class="modal-actions">
       <button class="btn ghost" id="cancelSettings">取消</button>
@@ -748,7 +748,11 @@ function startReview(forceAll){
   }
   if(forceAll) q=store.bank.slice().sort((a,b)=>(a.sr?.due||0)-(b.sr?.due||0));
   if(!q.length){ toast('词库为空，请先查询并加入单词'); return; }
-  rv={queue:q.slice(),idx:0,opts:[],answered:false,type:'choice',stats:{n:0,ok:0},retried:new Set(),cur:null};
+  // 先让所有单词和词组做四选一，全部做完后，再对可拼写的单词追加拼写题（同一单词两种题型都会出现）
+  const items=q.map(w=>({w,type:'choice'}));
+  const spellStart=items.length;   // 拼写段的起始下标，答错重考的选择题插到它前面
+  if(store.spellQuiz) q.filter(canSpell).forEach(w=>items.push({w,type:'spell'}));
+  rv={queue:items,spellStart,idx:0,opts:[],answered:false,type:'choice',stats:{n:0,ok:0},retried:new Set(),cur:null};
   $('reviewOverlay').classList.add('show');
   showQuestion();
 }
@@ -788,12 +792,13 @@ function spellMask(word){
 function showQuestion(){
   if(!rv) return;
   if(rv.idx>=rv.queue.length){ showDone(); return; }
-  rv.cur=rv.queue[rv.idx]; rv.answered=false;
+  const item=rv.queue[rv.idx];
+  rv.cur=item.w; rv.answered=false;
   const w=rv.cur, pct=Math.round(rv.idx/rv.queue.length*100);
   const st=w.sr||blankSR();
   const nextLbl=INTERVAL_LABELS[Math.min(st.stage,INTERVAL_LABELS.length-1)];
-  // 与四选一交替：第 2、4、6… 题为挖空拼写（单词太短/含非字母时自动改回选择题）
-  rv.type=(store.spellQuiz && rv.idx%2===1 && canSpell(w)) ? 'spell' : 'choice';
+  // 题型由队列项决定：前段全是四选一（单词+词组），后段才是挖空拼写
+  rv.type=item.type;
   const head=`
     <div class="rv-top">
       <div><h3>🧠 艾宾浩斯复习</h3>
@@ -868,7 +873,17 @@ function gradeAnswer(w, ok){
     }else{
       sr.wrong=(sr.wrong||0)+1;
       sr.stage=0; sr.due=Date.now(); sr.lastWrong=Date.now();
-      if(!rv.retried.has(norm(w.word))){ rv.retried.add(norm(w.word)); rv.queue.push(w); }
+      if(!rv.retried.has(norm(w.word))){
+        rv.retried.add(norm(w.word));
+        const item={w,type:rv.type};
+        if(rv.type==='choice'){
+          // 选择题重考仍放回选择段（拼写段之前），保持"先选择后拼写"的顺序
+          rv.queue.splice(Math.min(rv.spellStart, rv.queue.length),0,item);
+          rv.spellStart++;
+        }else{
+          rv.queue.push(item);
+        }
+      }
     }
   }
   store.bank=bank;
