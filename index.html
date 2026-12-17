@@ -594,7 +594,7 @@
   </div>
   <div class="swipe-hint">← 左右滑动内容区，或点击上方标签切换功能 →</div>
 
-  <footer>四个功能卡片可左右滑动切换 · 单词优先必应词典（需运行 bing_proxy.py）→ 开源词典 → AI 兜底 · 词组用 DeepSeek · 批量导入支持自定义每日背诵排期 · 数据保存在本机 localStorage · 复习按艾宾浩斯记忆曲线安排，先全部四选一、再统一挖空拼写（可在设置关闭）</footer>
+  <footer>四个功能卡片可左右滑动切换 · 单词优先必应词典（需运行 bing_proxy.py）→ 开源词典 → AI 兜底 · 词组用 DeepSeek · 批量导入支持自定义每日背诵排期 · 数据保存在本机 localStorage · 复习按艾宾浩斯记忆曲线安排，先过一遍单词详情、再全部四选一、最后统一挖空拼写（可在设置关闭）</footer>
 </div>
 
 <!-- 设置弹窗 -->
@@ -615,6 +615,7 @@
       </select>
     </div>
     <label class="checkbox-line" style="margin:2px 0 6px"><input type="checkbox" id="autoSpeakInput" checked /> 复习时自动朗读英文单词</label>
+    <label class="checkbox-line" style="margin:2px 0 6px"><input type="checkbox" id="previewFirstInput" checked /> 复习前先过一遍所有单词的中文意思与详情</label>
     <label class="checkbox-line" style="margin:2px 0 6px"><input type="checkbox" id="spellQuizInput" checked /> 复习时加入挖空拼写题（四选一全部做完后统一拼写）</label>
     <p class="note">首次使用请填写自己的 DeepSeek 密钥（platform.deepseek.com 获取）。密钥仅保存在本机浏览器 localStorage，不会上传到代码仓库；清除浏览器数据会一并清除。单词查询可走本地必应代理或开源词典，无需密钥；开源词典结果会自动用免费翻译与词族数据补全中文释义、词形与同根词，同样不用填 Key；只有词组查询与 AI 兜底需要密钥。</p>
     <div class="modal-actions">
@@ -650,6 +651,8 @@ const store = {
   set autoSpeak(v){ localStorage.setItem('ws_autospeak', v?'1':'0'); },
   get spellQuiz(){ return localStorage.getItem('ws_spellquiz') !== '0'; },  // 默认开启挖空拼写题
   set spellQuiz(v){ localStorage.setItem('ws_spellquiz', v?'1':'0'); },
+  get previewFirst(){ return localStorage.getItem('ws_previewfirst') !== '0'; },  // 默认开启：复习前先过一遍单词详情
+  set previewFirst(v){ localStorage.setItem('ws_previewfirst', v?'1':'0'); },
   get bank(){ try{ return JSON.parse(localStorage.getItem('ws_bank')||'[]'); }catch(e){ return []; } },
   set bank(v){ localStorage.setItem('ws_bank', JSON.stringify(v)); }
 };
@@ -752,9 +755,11 @@ function startReview(forceAll){
   const items=q.map(w=>({w,type:'choice'}));
   const spellStart=items.length;   // 拼写段的起始下标，答错重考的选择题插到它前面
   if(store.spellQuiz) q.filter(canSpell).forEach(w=>items.push({w,type:'spell'}));
-  rv={queue:items,spellStart,idx:0,opts:[],answered:false,type:'choice',stats:{n:0,ok:0},retried:new Set(),cur:null};
+  rv={queue:items,spellStart,idx:0,opts:[],answered:false,type:'choice',stats:{n:0,ok:0},retried:new Set(),cur:null,
+      preview:store.previewFirst?q.slice():null, previewIdx:0, zhTried:new Set()};
   $('reviewOverlay').classList.add('show');
-  showQuestion();
+  if(rv.preview && rv.preview.length) showPreview();   // 先过一遍所有单词的中文意思与详情
+  else showQuestion();
 }
 function closeReview(){
   clearTimeout(rv?.speakTimer);
@@ -798,6 +803,48 @@ function spellMask(word){
 }
 /* 复习出题前：若词库里的词只有英文释义（免费词典补全失败/批量导入英文），先用免费翻译补全中文再出题，
    避免「选中文意思」题里出现英文答案。补全失败也照常出题，不阻塞复习流程。 */
+/* 预习阶段：正式答题前，逐个过一遍所有单词的中文意思与详情 */
+function showPreview(){
+  if(!rv || !rv.preview) { showQuestion(); return; }
+  if(rv.previewIdx>=rv.preview.length){ showQuestion(); return; }
+  const w=rv.preview[rv.previewIdx], n=rv.preview.length, pct=Math.round(rv.previewIdx/n*100);
+  rv.cur=w; rv.type='preview';
+  $('reviewModal').innerHTML=`
+    <div class="rv-top">
+      <div><h3>📖 先过一遍单词</h3>
+        <div class="meta">预习 ${rv.previewIdx+1} / ${n} 个 · 看一遍中文意思与详情，之后开始答题</div></div>
+      <button class="btn ghost sm" id="rvExit">退出</button>
+    </div>
+    <div class="rv-bar"><i style="width:${pct}%"></i></div>
+    <div class="rv-detail">
+      <div class="r-head">
+        <div>
+          <h2 class="word">${esc(w.word)}</h2>
+          <div class="phonetics">
+            ${w.phonetic_us?`<span class="ph"><span class="tag">美</span>${esc(w.phonetic_us)}<button class="play" title="朗读美式发音" aria-label="朗读美式发音" data-wd="us">${ICON_SPEAK}</button></span>`:''}
+            ${w.phonetic_uk?`<span class="ph"><span class="tag">英</span>${esc(w.phonetic_uk)}<button class="play" title="朗读英式发音" aria-label="朗读英式发音" data-wd="uk">${ICON_SPEAK}</button></span>`:''}
+          </div>
+        </div>
+        <button class="btn ghost sm" id="wdSay" title="朗读单词">${ICON_SPEAK.replace('viewBox','class="ic" viewBox')} 朗读</button>
+      </div>
+      ${(!zhMeanings(w).length && !(rv.zhTried && rv.zhTried.has(norm(w.word)))) ? '<div class="wd-loading" id="wdLoading"><span class="wd-spin"></span>正在查询中文释义…</div>' : ''}
+      ${wordDetailSections(w)}
+    </div>
+    <div class="rv-foot center">
+      <button class="btn ghost sm" id="rvSkipPreview" style="margin-bottom:4px">跳过预习，直接答题</button>
+      <button class="rv-next-icon" id="rvPreviewNext" title="下一个（Enter）" aria-label="下一个">${ICON_NEXT}</button>
+      <span class="rv-next-hint">${rv.previewIdx===n-1?'下一个（开始答题）':'下一个（Enter）'}</span>
+    </div>`;
+  $('rvExit').onclick=closeReview;
+  $('rvPreviewNext').onclick=()=>{ rv.previewIdx++; showPreview(); };
+  $('rvSkipPreview').onclick=()=>{ rv.preview=null; showQuestion(); };
+  document.querySelectorAll('.rv-detail .play, #wdSay').forEach(b=>b.addEventListener('click',()=>speak(w.word,'',b)));
+  document.querySelectorAll('.rv-detail .sp').forEach(b=>b.addEventListener('click',()=>speak(b.dataset.en,'',b)));
+  // 缺中文释义时免费补全，补完重渲染预览卡
+  if(!zhMeanings(w).length && !(rv.zhTried && rv.zhTried.has(norm(w.word)))){
+    ensureReviewChinese(w).finally(()=>{ if(rv && rv.type==='preview' && rv.preview[rv.previewIdx]===w) showPreview(); });
+  }
+}
 async function ensureReviewChinese(w){
   if(!w || zhMeanings(w).length) return;
   if(!rv || rv.zhTried?.has(norm(w.word))) return;
@@ -815,11 +862,20 @@ async function ensureReviewChinese(w){
     if(changed){
       w.zhReady=true; w.zhEngine=w.zhEngine||'free';
       const bank=store.bank, i=bank.findIndex(x=>norm(x.word)===norm(w.word));
+      const defsCopy=w.definitions.map(d=>({...d}));
       if(i>=0){
         // store.bank 每次读取都是新对象，w 与 bank[i] 非同一引用；直接覆盖补全后的释义
-        bank[i].definitions=w.definitions.map(d=>({...d}));
+        bank[i].definitions=defsCopy;
         bank[i].zhReady=true; bank[i].zhEngine=w.zhEngine;
         store.bank=bank; renderBank();
+      }
+      // 同步到本轮复习队列/预习列表里的同词引用，避免正式答题时重复翻译
+      if(rv){
+        [...(rv.queue||[]).map(it=>it.w), ...(rv.preview||[])].forEach(x=>{
+          if(x && x!==w && norm(x.word)===norm(w.word)){
+            x.definitions=defsCopy.map(d=>({...d})); x.zhReady=true; x.zhEngine=w.zhEngine;
+          }
+        });
       }
       if(current && norm(current.word)===norm(w.word)) renderResult(current);
     }
@@ -1145,7 +1201,9 @@ function showDone(){
 $('reviewOverlay').addEventListener('click',e=>{ if(e.target===$('reviewOverlay')) closeReview(); });
 document.addEventListener('keydown',e=>{
   if(!$('reviewOverlay').classList.contains('show')||!rv) return;
-  if(!rv.answered && rv.type!=='spell' && /^[1-4]$/.test(e.key)){
+  if(rv.type==='preview' && (e.key==='Enter'||e.key===' ')){
+    e.preventDefault(); $('rvPreviewNext')?.click();
+  }else if(!rv.answered && rv.type!=='spell' && /^[1-4]$/.test(e.key)){
     const b=document.querySelectorAll('.opt')[+e.key-1]; if(b) b.click();
   }else if(!rv.answered && rv.type==='spell' && e.key==='Enter'){
     e.preventDefault(); answerSpell();
@@ -2343,6 +2401,7 @@ $('clearBtn').addEventListener('click',()=>{
 $('settingsBtn').addEventListener('click',()=>{
   $('keyInput').value=store.key; $('modelInput').value=store.model;
   $('autoSpeakInput').checked=store.autoSpeak;
+  $('previewFirstInput').checked=store.previewFirst;
   $('spellQuizInput').checked=store.spellQuiz;
   $('settingsOverlay').classList.add('show');
 });
@@ -2350,6 +2409,7 @@ $('cancelSettings').addEventListener('click',()=>$('settingsOverlay').classList.
 $('saveSettings').addEventListener('click',()=>{
   store.key=$('keyInput').value.trim(); store.model=$('modelInput').value;
   store.autoSpeak=$('autoSpeakInput').checked;
+  store.previewFirst=$('previewFirstInput').checked;
   store.spellQuiz=$('spellQuizInput').checked;
   $('settingsOverlay').classList.remove('show'); toast('设置已保存');
   // 若正在复习中关闭了自动朗读，停止当前朗读
