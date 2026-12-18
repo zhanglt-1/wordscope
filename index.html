@@ -1783,8 +1783,8 @@ async function lookup(word){
       }
     }
     renderResult(current);
-    // 开源词典结果：无 Key 时自动用免费翻译 + Datamuse 补全中文释义、词形与同根词
-    if(current && current.source==='free' && !store.key) kickoffKeyless(current);
+    // 开源词典结果：自动用免费翻译 + Datamuse 补全中文释义、词形与同根词（有无 Key 都补，不消耗 AI）
+    if(current && current.source==='free') kickoffKeyless(current);
     if(!audioUrls.length) fetchAudio(norm(word));
   }catch(err){
     $('result').innerHTML = '<div class="card pad"><div class="err-box">⚠ '+esc(err.message||'查询失败，请检查网络后重试')+'</div></div>';
@@ -1969,9 +1969,7 @@ function renderResult(r){
       ${r.tip?`<div class="sect-t">记忆提示</div><div class="tip">💡 ${esc(r.tip)}</div>`:''}
 
       ${isFree && !r.zhReady
-        ? (store.key
-            ? `<div class="tip" style="margin-top:18px">💡 当前为开源词典的英文释义与例句；词形变化、同根词（其他词性）和中文释义未包含。如需中文，可按需补充（会消耗少量 AI 额度）。</div>`
-            : `<div class="tip" style="margin-top:18px">💡 正在用免费翻译与词族数据自动补全中文释义、词形与同根词（无需 Key）…</div>`)
+        ? `<div class="tip" style="margin-top:18px">💡 正在用免费翻译与词族数据自动补全中文释义、词形与同根词（无需 Key，不消耗 AI 额度）…</div>`
         : ''}
 
       <div class="save-row">
