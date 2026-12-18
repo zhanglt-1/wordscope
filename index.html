@@ -594,7 +594,7 @@
   </div>
   <div class="swipe-hint">← 左右滑动内容区，或点击上方标签切换功能 →</div>
 
-  <footer>四个功能卡片可左右滑动切换 · 单词优先必应词典（需运行 bing_proxy.py）→ 开源词典 → AI 兜底 · 词组用 DeepSeek · 批量导入支持自定义每日背诵排期 · 数据保存在本机 localStorage · 复习按艾宾浩斯记忆曲线安排，先过一遍单词详情、再全部四选一、最后统一挖空拼写（可在设置关闭）</footer>
+  <footer>四个功能卡片可左右滑动切换 · 单词优先必应词典（需运行 bing_proxy.py）→ 开源词典 → AI 兜底 · 词组用 DeepSeek · 批量导入支持自定义每日背诵排期（当天没背完自动顺延到次日） · 数据保存在本机 localStorage · 复习按艾宾浩斯记忆曲线安排，先过一遍单词详情、再全部四选一、最后统一挖空拼写（可在设置关闭）</footer>
 </div>
 
 <!-- 设置弹窗 -->
@@ -713,6 +713,25 @@ function migrateBank(){
   bank.forEach(w=>{ const before=JSON.stringify(w.sr); ensureSR(w); if(JSON.stringify(w.sr)!==before) changed=true; });
   if(changed) store.bank=bank;
 }
+/* 任务顺延：批量排期导入的新词若计划日已过、但还没完成首次学习（stage=0），
+   自动把它的计划日和到期时间挪到今天，避免未完成的任务堆积在过去被遗漏。
+   已完成首次学习（stage>=1）的词交给艾宾浩斯曲线，不受影响；手动添加的词无 planDate，也不受影响。 */
+function rolloverPlanTasks(){
+  const bank=store.bank; if(!bank.length) return 0;
+  const todayKey=dateStr(new Date());
+  const today0=new Date(); today0.setHours(0,0,0,0);
+  let moved=0;
+  bank.forEach(w=>{
+    if(!w.planDate || w.planDate>=todayKey) return;      // 非排期任务 / 计划日是今天或未来
+    const st=ensureSR(w).sr;
+    if((st.stage||0)>=1) return;                          // 已背会进入复习曲线，不顺延
+    w.planDate=todayKey;                                  // 计划日顺延到今天
+    st.due=today0.getTime();                              // 今天立即到期
+    moved++;
+  });
+  if(moved){ store.bank=bank; toast('已把 '+moved+' 个未完成的背诵任务顺延到今天'); }
+  return moved;
+}
 function dueWords(){
   const now=Date.now();
   return store.bank.filter(w=>ensureSR(w).sr.due<=now).sort((a,b)=>a.sr.due-b.sr.due);
@@ -735,6 +754,7 @@ function updateReviewBadge(){
 
 let rv=null; // 当前复习会话
 function startReview(forceAll){
+  rolloverPlanTasks();   // 进入复习前再结算一次（页面长时间未刷新跨天的情况）
   let q=dueWords();
   if(!q.length && !forceAll){
     $('reviewModal').innerHTML=`<div class="rv-done">
@@ -2418,6 +2438,7 @@ $('saveSettings').addEventListener('click',()=>{
 $('settingsOverlay').addEventListener('click',e=>{ if(e.target===$('settingsOverlay')) $('settingsOverlay').classList.remove('show'); });
 
 migrateBank();
+rolloverPlanTasks();   // 启动时把逾期未完成的排期任务顺延到今天
 renderBank();
 updateReviewBadge();
 initSwiper();
