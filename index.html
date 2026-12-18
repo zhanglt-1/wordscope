@@ -829,6 +829,8 @@ function showPreview(){
   if(rv.previewIdx>=rv.preview.length){ showQuestion(); return; }
   const w=rv.preview[rv.previewIdx], n=rv.preview.length, pct=Math.round(rv.previewIdx/n*100);
   rv.cur=w; rv.type='preview';
+  const needZh = !zhMeanings(w).length && !(rv.zhTried && rv.zhTried.has(norm(w.word)));
+  const needDetail = wordNeedsDetail(w) && !(rv.detailTried && rv.detailTried.has(norm(w.word)));
   $('reviewModal').innerHTML=`
     <div class="rv-top">
       <div><h3>📖 先过一遍单词</h3>
@@ -847,7 +849,7 @@ function showPreview(){
         </div>
         <button class="btn ghost sm" id="wdSay" title="朗读单词">${ICON_SPEAK.replace('viewBox','class="ic" viewBox')} 朗读</button>
       </div>
-      ${(!zhMeanings(w).length && !(rv.zhTried && rv.zhTried.has(norm(w.word)))) ? '<div class="wd-loading" id="wdLoading"><span class="wd-spin"></span>正在查询中文释义…</div>' : ''}
+      ${(needZh || needDetail) ? '<div class="wd-loading" id="wdLoading"><span class="wd-spin"></span>正在补全中文释义、词形与同根词…</div>' : ''}
       ${wordDetailSections(w)}
     </div>
     <div class="rv-foot center">
@@ -860,9 +862,14 @@ function showPreview(){
   $('rvSkipPreview').onclick=()=>{ rv.preview=null; showQuestion(); };
   document.querySelectorAll('.rv-detail .play, #wdSay').forEach(b=>b.addEventListener('click',()=>speak(w.word,'',b)));
   document.querySelectorAll('.rv-detail .sp').forEach(b=>b.addEventListener('click',()=>speak(b.dataset.en,'',b)));
-  // 缺中文释义时免费补全，补完重渲染预览卡
-  if(!zhMeanings(w).length && !(rv.zhTried && rv.zhTried.has(norm(w.word)))){
-    ensureReviewChinese(w).finally(()=>{ if(rv && rv.type==='preview' && rv.preview[rv.previewIdx]===w) showPreview(); });
+  // 缺中文释义/词形/同根词时免费补全，补完重渲染预览卡
+  if(needZh || needDetail){
+    const jobs=[];
+    if(needZh) jobs.push(ensureReviewChinese(w));
+    if(needDetail) jobs.push(ensureReviewDetail(w));
+    Promise.all(jobs.map(p=>p.catch(()=>{}))).finally(()=>{
+      if(rv && rv.type==='preview' && rv.preview && rv.preview[rv.previewIdx]===w) showPreview();
+    });
   }
 }
 async function ensureReviewChinese(w){
@@ -1109,8 +1116,8 @@ function mergeWordDetails(t, r){
   const rDefs=(r.definitions||[]).filter(d=>d&&String(d.meaning||'').trim());
   if(!rDefs.length){} // 无需补充释义
   else if(!hasDef){ t.definitions=rDefs.map(d=>({pos:d.pos||'',meaning:d.meaning||'',...(d.enText?{enText:d.enText}:{})})); changed=true; }
-  else if(noPos && (t.definitions||[]).length<=1 && rDefs.some(d=>normPos(d.pos))){
-    // 批量导入的简版释义：查询结果带词性时替换为更完整的分词性释义
+  else if(noPos && (t.definitions||[]).length<=1 && rDefs.some(d=>normPos(d.pos) && hasCJK(d.meaning))){
+    // 批量导入的简版释义：仅当查询结果带词性且为中文时才替换，避免把已有中文覆盖成英文
     t.definitions=rDefs.map(d=>({pos:d.pos||'',meaning:d.meaning||'',...(d.enText?{enText:d.enText}:{})})); changed=true;
   }
   if(!(t.forms||[]).length && (r.forms||[]).length){ t.forms=r.forms; changed=true; }
@@ -1122,6 +1129,58 @@ function mergeWordDetails(t, r){
   if(r.zhEngine && !t.zhEngine){ t.zhEngine=r.zhEngine; changed=true; }
   return changed;
 }
+/* 只补缺失的详情字段（音标/词形/同根词/例句/提示），不覆盖导入时已有的中文释义 */
+const DETAIL_FILL_KEYS=['phonetic_us','phonetic_uk','forms','family','examples','tip'];
+function emptyField(v){ return Array.isArray(v) ? v.length===0 : !v; }
+function syncDetailFields(dst, src){
+  let touched=false;
+  DETAIL_FILL_KEYS.forEach(k=>{
+    if(emptyField(dst[k]) && !emptyField(src[k])){ dst[k]=src[k]; touched=true; }
+  });
+  return touched;
+}
+function applyDetailToBankAndQueue(w){
+  const key=norm(w.word);
+  const bank=store.bank, i=bank.findIndex(x=>norm(x.word)===key);
+  if(i>=0){ syncDetailFields(bank[i], w); store.bank=bank; renderBank(); }
+  if(rv){
+    [...(rv.queue||[]).map(it=>it.w), ...(rv.preview||[])].forEach(x=>{
+      if(x && x!==w && norm(x.word)===key) syncDetailFields(x,w);
+    });
+  }
+  if(current && norm(current.word)===key && current!==w) syncDetailFields(current,w);
+}
+/* 复习阶段补全详情：预习与答错共用 rv.detailTried，避免同一词重复请求 */
+async function ensureReviewDetail(w){
+  if(!rv || !w) return false;
+  const key=norm(w.word);
+  if(!rv.detailTried) rv.detailTried=new Set();
+  if(rv.detailTried.has(key)) return false;
+  rv.detailTried.add(key);
+  let changed=false;
+  try{
+    const rich=await fetchRichWord(w.word);
+    if(rich && syncDetailFields(w,rich)) changed=true;
+  }catch(e){}
+  if(changed) applyDetailToBankAndQueue(w);
+  return changed;
+}
+/* 词库详情页补全详情：用 WeakSet 按对象引用去重，补完刷新当前详情页 */
+const BANK_DETAIL_TRIED=new WeakSet();
+async function ensureBankDetail(w){
+  if(!w || BANK_DETAIL_TRIED.has(w) || !wordNeedsDetail(w)) return false;
+  BANK_DETAIL_TRIED.add(w);
+  let changed=false;
+  try{
+    const rich=await fetchRichWord(w.word);
+    if(rich && syncDetailFields(w,rich)) changed=true;
+  }catch(e){}
+  if(changed){
+    applyDetailToBankAndQueue(w);
+    if(current && norm(current.word)===norm(w.word)) renderResult(current);
+  }
+  return changed;
+}
 async function fetchRichWord(word){
   const oldAudio=audioUrls;
   try{
@@ -1131,8 +1190,9 @@ async function fetchRichWord(word){
       if(r) return r;
     }
     // 手机上无必应代理：开源词典 + 免费无 Key 补全（中文翻译/词形/同根词）
+    // 即便配置了 AI Key 也先走免费补全，保证词形/同根词不依赖 AI 额度
     const r=await lookupFree(word);
-    if(r && !store.key) await enrichFreeKeyless(r);
+    if(r) await enrichFreeKeyless(r);
     return r;
   }catch(e){ return null; }
   finally{ audioUrls=oldAudio; }
@@ -1492,6 +1552,14 @@ function deriveFamilyCands(w){
 function cleanGloss(s){
   return String(s||'').replace(/^[a-z]+\t/i,'').replace(/^\([^)]*\)\s*/,'').replace(/\s+/g,' ').trim();
 }
+/* Datamuse 有时不返回 tags：用词形后缀兜底推断词性，避免同根词永远为空 */
+function guessFamilyPos(c){
+  if(/(tion|sion|ment|ness|ity|ance|ence|ship|hood|age|acy|ism|ist|er|or)$/.test(c)) return 'n.';
+  if(/(ize|ise|ify|ate|en)$/.test(c)) return 'v.';
+  if(/ly$/.test(c)) return 'adv.';
+  if(/(able|ible|al|ic|ical|ive|ous|ful|less|ish|ary|ent|ant|y)$/.test(c)) return 'adj.';
+  return '';
+}
 function buildFamily(word, basePos, words, rules, formsSet){
   const w=String(word||'').toLowerCase();
   const stems=[w];
@@ -1503,7 +1571,8 @@ function buildFamily(word, basePos, words, rules, formsSet){
     if(c===w || c.length<3 || !/^[a-z]+$/.test(c)) return;
     if(formsSet && formsSet.has(c)) return;
     const tags=(it.tags||[]).map(t=>String(t).toLowerCase());
-    const cpos=tags.map(t=>({n:'n.',v:'v.',adj:'adj.',adv:'adv.'}[t]||'')).filter(Boolean);
+    let cpos=tags.map(t=>({n:'n.',v:'v.',adj:'adj.',adv:'adv.'}[t]||'')).filter(Boolean);
+    if(!cpos.length){ const g=guessFamilyPos(c); if(g) cpos=[g]; }
     if(!cpos.length) return;
     const otherPos=cpos.find(p=>!basePos.has(p));
     if(!otherPos) return;
@@ -1614,7 +1683,8 @@ async function enrichFreeKeyless(r){
       if(primary) basePos.add(primary);
       const fam=buildFamily(w, basePos, dmWords, deriveFamilyCands(w), formsSet);
       if(fam.length){
-        const glossZh=await freeTranslateAll(fam.map(f=>f._gloss||''));
+        // 词族结果可能没有英文释义，此时翻译词本身，保证同根词也有中文
+        const glossZh=await freeTranslateAll(fam.map(f=>f._gloss || f.word));
         const finalFam=fam.slice(0,5).map((f,i)=>({
           pos:f.pos, word:f.word,
           meaning:(glossZh[i] && hasCJK(glossZh[i]) ? glossZh[i] : (f._gloss||'')).replace(/[。；;]\s*$/,'')
@@ -1922,6 +1992,8 @@ function renderResult(r){
   $('enrichBtn')?.addEventListener('click',enrichWithAI);
   $('saveBtn')?.addEventListener('click',()=>saveCurrent());
   $('againBtn')?.addEventListener('click',()=>{ $('q').value=r.word; $('q').focus(); });
+  // 词库里导入/旧条目缺同根词等详情时，后台免费补全并刷新当前详情
+  if(bw && wordNeedsDetail(bw)) ensureBankDetail(bw);
 }
 
 /* ---------- 发音 ---------- */
@@ -2030,6 +2102,7 @@ function importBank(file){
         bank.push({...w, savedAt:w.savedAt||Date.now(), sr:w.sr||blankSR()}); have.add(norm(w.word)); n++;
       } });
       store.bank=bank; renderBank(); updateReviewBadge(); toast('成功导入 '+n+' 个单词');
+      if(n) goTab(2);   // 导入后直接到复习页面
     }catch(e){ toast('文件格式不正确'); }
   };
   reader.readAsText(file);
@@ -2358,7 +2431,7 @@ async function doBatchImport(){
   btn.disabled=false; btn.textContent='✅ 批量导入并排期';
   renderBank(); updateReviewBadge();
   toast(`已导入 ${added} 个单词${dup?'，跳过重复 '+dup+' 个':''}${missing?'，'+missing+' 个待补释义':''}`);
-  if(added) goTab(1);
+  if(added) goTab(2);   // 导入后直接到复习页面
 }
 
 function handleBatchFile(file){
