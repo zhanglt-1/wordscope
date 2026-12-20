@@ -479,6 +479,7 @@
             <button class="btn primary sm" id="bankReviewBtn">🧠 复习到期单词</button>
             <button class="btn ghost sm" id="exportBtn">⬇ 导出 JSON</button>
             <button class="btn ghost sm" id="importBtn">⬆ 导入 JSON</button>
+            <button class="btn ghost sm" id="restoreBakBtn" title="找回丢失或误删的单词记录">↩ 恢复备份</button>
             <button class="btn ghost sm" id="goBatchBtn">⬆ 批量导入</button>
             <button class="btn danger sm" id="clearBtn">清空词库</button>
             <input type="file" id="fileInput" accept=".json" hidden />
@@ -618,6 +619,7 @@
     <label class="checkbox-line" style="margin:2px 0 6px"><input type="checkbox" id="previewFirstInput" checked /> 复习前先过一遍所有单词的中文意思与详情</label>
     <label class="checkbox-line" style="margin:2px 0 6px"><input type="checkbox" id="spellQuizInput" checked /> 复习时加入挖空拼写题（四选一全部做完后统一拼写）</label>
     <p class="note">首次使用请填写自己的 DeepSeek 密钥（platform.deepseek.com 获取）。密钥仅保存在本机浏览器 localStorage，不会上传到代码仓库；清除浏览器数据会一并清除。单词查询可走本地必应代理或开源词典，无需密钥；开源词典结果会自动用免费翻译与词族数据补全中文释义、词形与同根词，同样不用填 Key；只有词组查询与 AI 兜底需要密钥。</p>
+    <p class="note">📌 学习记录保存在“当前浏览器 + 当前网址”里：换浏览器、换网址（例如本地文件与线上 Pages 地址）或清理浏览器数据，记录不会互通或会丢失。请固定使用同一个网址打开；每天首次打开、导入和清空前都会自动备份，词库页可点「恢复备份」找回。重要数据请定期「导出 JSON」。跨设备同步需使用微信小程序版（云端同步）。</p>
     <div class="modal-actions">
       <button class="btn ghost" id="cancelSettings">取消</button>
       <button class="btn primary" id="saveSettings">保存</button>
@@ -642,6 +644,108 @@ let bingAvailable = null;   // 代理可用性缓存：null 未知 / true 可用
 const ICON_NEXT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M12.5 5.5 19 12l-6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_SPEAK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.2v5.6h3.3L12 19V5L7.3 9.2H4z" fill="currentColor"/><path d="M15.2 8.7a4.7 4.7 0 0 1 0 6.6M17.9 6.1a8.3 8.3 0 0 1 0 11.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 
+/* ---------- 词库持久化：安全读写 ----------
+   1) 防配额不足：先正常保存；失败时自动精简为核心记录（单词/释义/复习进度/排期）再保存，并提示；
+   2) 防损坏覆盖：JSON 解析失败时把原始内容隔离备份，避免被当成空库继续写掉。 */
+const BANK_KEY='ws_bank', BANK_CORRUPT_KEY='ws_bank_corrupt';
+let bankCorruptNoticed=false, bankSlimNoticeAt=0;
+function readBank(){
+  let raw=null;
+  try{ raw=localStorage.getItem(BANK_KEY); }catch(e){ return []; }
+  if(!raw) return [];
+  try{
+    const arr=JSON.parse(raw);
+    if(Array.isArray(arr)) return arr;
+    throw new Error('词库格式异常');
+  }catch(e){
+    try{ if(!localStorage.getItem(BANK_CORRUPT_KEY)) localStorage.setItem(BANK_CORRUPT_KEY, raw); }catch(_){}
+    if(!bankCorruptNoticed){
+      bankCorruptNoticed=true;
+      setTimeout(()=>{ try{ toast('词库数据读取异常：原始内容已隔离备份（ws_bank_corrupt），请不要继续写入并联系排查'); }catch(_){} },0);
+    }
+    return [];
+  }
+}
+function slimWordForStorage(w){
+  const out={word:w&&w.word};
+  if(w && Array.isArray(w.definitions)) out.definitions=w.definitions.map(d=>({pos:(d&&d.pos)||'',meaning:(d&&d.meaning)||''}));
+  ['sr','planDate','savedAt','zhReady','zhEngine','source','phonetic_us','phonetic_uk'].forEach(k=>{
+    if(w && w[k]!==undefined) out[k]=w[k];
+  });
+  return out;
+}
+function storeBank(arr){
+  if(!Array.isArray(arr)) return false;
+  let json;
+  try{ json=JSON.stringify(arr); }catch(e){ return false; }
+  try{
+    localStorage.setItem(BANK_KEY, json);
+    return true;
+  }catch(e){
+    // 配额不足或隐私模式：精简为核心记录重试，保证“背过/导入过什么”不丢
+    try{
+      localStorage.setItem(BANK_KEY, JSON.stringify(arr.map(slimWordForStorage)));
+      const now=Date.now();
+      if(now-bankSlimNoticeAt>60000){
+        bankSlimNoticeAt=now;
+        try{ toast('本机存储空间不足：已精简保存核心记录（单词、释义、复习进度）；详情可在复习时自动补全。建议到词库「导出 JSON」备份。'); }catch(_){}
+      }
+      return true;
+    }catch(e2){
+      try{ toast('保存失败：浏览器存储空间不足或被禁用，请立即「导出 JSON」备份'); }catch(_){}
+      return false;
+    }
+  }
+}
+
+/* ---------- 自动备份与恢复 ----------
+   备份采用“只增不减”的并集策略：历史上导入/背过的词都会留在备份里，不会因为某次词库变少而把备份覆盖小。
+   同一词以当前词库的最新记录为准（进度、释义）。保存在本机另一个 key，不占主词库的写入位置。 */
+const BANK_BAK_KEY='ws_bank_bak';
+function bankDayKey(ts){ const d=new Date(ts); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function makeBankBackup(force){
+  try{
+    const bank=store.bank;
+    let old=null; try{ old=JSON.parse(localStorage.getItem(BANK_BAK_KEY)||'null'); }catch(e){ old=null; }
+    if(!force && old && old.at && bankDayKey(old.at)===bankDayKey(Date.now())) return false;
+    if(!bank.length && !(old && Array.isArray(old.words) && old.words.length)) return false;
+    const map=new Map();
+    if(old && Array.isArray(old.words)) old.words.forEach(w=>{ if(w && w.word) map.set(norm(w.word), w); });
+    bank.forEach(w=>{ if(w && w.word) map.set(norm(w.word), slimWordForStorage(w)); });
+    localStorage.setItem(BANK_BAK_KEY, JSON.stringify({at:Date.now(), words:[...map.values()]}));
+    return true;
+  }catch(e){ return false; }
+}
+function readBankBackup(){
+  try{
+    const bak=JSON.parse(localStorage.getItem(BANK_BAK_KEY)||'null');
+    if(bak && Array.isArray(bak.words) && bak.words.length) return bak;
+  }catch(e){}
+  return null;
+}
+function restoreBankBackup(){
+  const bak=readBankBackup();
+  if(!bak){ toast('没有可用备份'); return 0; }
+  const bank=store.bank, have=new Set(bank.map(w=>norm(w.word)));
+  let n=0;
+  bak.words.forEach(w=>{
+    if(!w || !w.word || have.has(norm(w.word))) return;
+    bank.unshift(Object.assign({phonetic_us:'',phonetic_uk:'',forms:[],family:[],examples:[],tip:'',savedAt:bak.at||Date.now()}, w));
+    have.add(norm(w.word)); n++;
+  });
+  if(n){
+    store.bank=bank; renderBank(); updateReviewBadge();
+    if(current) renderResult(current);
+  }
+  return n;
+}
+function bankBackupLabel(){
+  const bak=readBankBackup();
+  if(!bak) return '';
+  const d=new Date(bak.at||0);
+  return d.toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+}
+
 const store = {
   get key(){ return localStorage.getItem('ws_key') || DEFAULT_KEY; },
   set key(v){ localStorage.setItem('ws_key', v); },
@@ -653,8 +757,8 @@ const store = {
   set spellQuiz(v){ localStorage.setItem('ws_spellquiz', v?'1':'0'); },
   get previewFirst(){ return localStorage.getItem('ws_previewfirst') !== '0'; },  // 默认开启：复习前先过一遍单词详情
   set previewFirst(v){ localStorage.setItem('ws_previewfirst', v?'1':'0'); },
-  get bank(){ try{ return JSON.parse(localStorage.getItem('ws_bank')||'[]'); }catch(e){ return []; } },
-  set bank(v){ localStorage.setItem('ws_bank', JSON.stringify(v)); }
+  get bank(){ return readBank(); },
+  set bank(v){ storeBank(v); }
 };
 
 const $ = id => document.getElementById(id);
@@ -1021,6 +1125,12 @@ function gradeAnswer(w, ok){
       }
     }
   }
+  if(t && rv){
+    // 把最新复习进度同步回本轮队列/预习里的同词引用，避免后续详情补全拿旧进度覆盖新进度
+    [...(rv.queue||[]).map(it=>it.w), ...(rv.preview||[])].forEach(x=>{
+      if(x && x!==t && norm(x.word)===norm(w.word)) x.sr={...t.sr};
+    });
+  }
   store.bank=bank;
   updateReviewBadge(); renderBank();
   if(current && norm(current.word)===norm(w.word)) renderResult(current);
@@ -1225,7 +1335,12 @@ async function enrichWrongDetail(w){
   if(changed){
     const bank=store.bank;
     const i=bank.findIndex(x=>norm(x.word)===key);
-    if(i>=0){ bank[i]=w; store.bank=bank; }
+    if(i>=0){
+      // 只补全缺失的详情字段，绝不整条替换：保留复习进度以及期间其它标签页/流程写入的内容
+      if(mergeWordDetails(bank[i], w)) store.bank=bank;
+      mergeWordDetails(w, bank[i]);
+      syncDetailFields(w, bank[i]);
+    }
     renderBank();
     if(rv && rv.cur===w && document.querySelector('.rv-detail') && !document.querySelector('.opt')) showWrongDetail(w);
   }else{
@@ -2099,7 +2214,8 @@ function importBank(file){
       arr.forEach(w=>{ if(w&&w.word&&!have.has(norm(w.word))){
         bank.push({...w, savedAt:w.savedAt||Date.now(), sr:w.sr||blankSR()}); have.add(norm(w.word)); n++;
       } });
-      store.bank=bank; renderBank(); updateReviewBadge(); toast('成功导入 '+n+' 个单词');
+      store.bank=bank; try{ makeBankBackup(true); }catch(e){}
+      renderBank(); updateReviewBadge(); toast('成功导入 '+n+' 个单词');
       if(n) goTab(2);   // 导入后直接到复习页面
     }catch(e){ toast('文件格式不正确'); }
   };
@@ -2403,30 +2519,51 @@ async function doBatchImport(){
   if(!parsedBatch.length){ toast('请先解析单词表'); return; }
   if(!planRows.length){ toast('请先设置背诵排期'); return; }
   const btn=$('batchImportBtn'); btn.disabled=true; btn.textContent='导入中…';
-  const bank=store.bank, have=new Set(bank.map(w=>norm(w.word)));
   const fetch=$('batchFetch').checked;
-  let added=0,dup=0,missing=0;
-  for(const r of planRows){
-    const due=new Date(r.date+'T08:00:00').getTime();
-    for(let i=r.start;i<r.start+r.count && i<parsedBatch.length;i++){
-      const it=parsedBatch[i];
-      if(have.has(norm(it.word))){ dup++; continue; }
-      let meaning=it.meaning;
-      if(!meaning && fetch){ meaning=await quickMeaning(it.word); btn.textContent='查询中… '+added+'/'+parsedBatch.length; }
-      if(!meaning) missing++;
-      bank.unshift({
-        word:it.word, phonetic_us:'', phonetic_uk:'',
-        definitions: meaning?[{pos:'', meaning:meaning}]:[],
-        forms:[], family:[], examples:[], tip:'',
-        source:'batch', zhReady:!!meaning,
-        savedAt:Date.now(), planDate:r.date,
-        sr:{...blankSR(), due:due, stage:0}
-      });
-      have.add(norm(it.word)); added++;
-    }
+  const seen=new Set(store.bank.map(w=>norm(w.word)));
+  let added=0,dup=0,missing=0,pending=[];
+  /* 关键：等待网络期间词库可能被别的流程/标签页更新，因此每次落盘都重新读取最新词库再合并，
+     并分批写入，中途关闭页面也不会丢掉已经导入的词。 */
+  function flush(){
+    if(!pending.length) return;
+    const cur=store.bank, have=new Set(cur.map(w=>norm(w.word)));
+    let n=0;
+    pending.forEach(p=>{ if(have.has(norm(p.word))) return; cur.unshift(p); have.add(norm(p.word)); n++; });
+    pending=[];
+    if(!n) return;
+    store.bank=cur; added+=n;
+    renderBank(); updateReviewBadge();
   }
-  store.bank=bank;
-  btn.disabled=false; btn.textContent='✅ 批量导入并排期';
+  try{
+    for(const r of planRows){
+      const due=new Date(r.date+'T08:00:00').getTime();
+      for(let i=r.start;i<r.start+r.count && i<parsedBatch.length;i++){
+        const it=parsedBatch[i];
+        if(seen.has(norm(it.word))){ dup++; continue; }
+        let meaning=it.meaning;
+        if(!meaning && fetch){
+          flush();   // 等待查询前先把已导入的保存好，避免旧快照覆盖新数据
+          btn.textContent='查询中… '+(added+pending.length)+'/'+parsedBatch.length;
+          try{ meaning=await quickMeaning(it.word); }catch(e){ meaning=''; }
+        }
+        if(!meaning) missing++;
+        seen.add(norm(it.word));
+        pending.push({
+          word:it.word, phonetic_us:'', phonetic_uk:'',
+          definitions: meaning?[{pos:'', meaning:meaning}]:[],
+          forms:[], family:[], examples:[], tip:'',
+          source:'batch', zhReady:!!meaning,
+          savedAt:Date.now(), planDate:r.date,
+          sr:{...blankSR(), due:due, stage:0}
+        });
+        if(pending.length>=5) flush();
+      }
+    }
+  }finally{
+    try{ flush(); }catch(e){}
+    btn.disabled=false; btn.textContent='✅ 批量导入并排期';
+  }
+  if(added) try{ makeBankBackup(true); }catch(e){}
   renderBank(); updateReviewBadge();
   toast(`已导入 ${added} 个单词${dup?'，跳过重复 '+dup+' 个':''}${missing?'，'+missing+' 个待补释义':''}`);
   if(added) goTab(2);   // 导入后直接到复习页面
@@ -2486,7 +2623,16 @@ $('importBtn').addEventListener('click',()=>$('fileInput').click());
 $('fileInput').addEventListener('change',e=>{ if(e.target.files[0]) importBank(e.target.files[0]); e.target.value=''; });
 $('clearBtn').addEventListener('click',()=>{
   if(!store.bank.length){ toast('词库已是空的'); return; }
-  if(confirm('确定清空词库吗？此操作不可恢复。')){ store.bank=[]; renderBank(); updateReviewBadge(); toast('词库已清空'); if(current) renderResult(current); }
+  if(confirm('确定清空词库吗？清空前会自动做一份备份，可用「恢复备份」找回。')){
+    try{ makeBankBackup(true); }catch(e){}
+    store.bank=[]; renderBank(); updateReviewBadge(); toast('词库已清空（可用「恢复备份」找回）'); if(current) renderResult(current);
+  }
+});
+$('restoreBakBtn').addEventListener('click',()=>{
+  const bak=readBankBackup();
+  if(!bak){ toast('还没有备份：每天首次打开或导入/清空前会自动备份'); return; }
+  const n=restoreBankBackup();
+  toast(n ? ('已从备份恢复 '+n+' 个缺失的单词（备份于 '+bankBackupLabel()+'）') : '备份里的单词都已在词库中，无需恢复');
 });
 
 $('settingsBtn').addEventListener('click',()=>{
@@ -2510,6 +2656,12 @@ $('settingsOverlay').addEventListener('click',e=>{ if(e.target===$('settingsOver
 
 migrateBank();
 rolloverPlanTasks();   // 启动时把逾期未完成的排期任务顺延到今天
+makeBankBackup(false); // 每天首次打开自动做一次词库并集备份（只增不减，可随时恢复）
+/* 多标签页同步：其它标签页导入/修改/清空词库后，本页立即刷新显示，避免拿着旧数据操作 */
+window.addEventListener('storage',e=>{
+  if(e.key && e.key!==BANK_KEY) return;
+  try{ renderBank(); updateReviewBadge(); if(current) renderResult(current); }catch(_){}
+});
 renderBank();
 updateReviewBadge();
 initSwiper();
