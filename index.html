@@ -632,6 +632,18 @@
   <div class="modal rv-modal" id="reviewModal"></div>
 </div>
 
+<!-- 页面内确认弹窗：不依赖浏览器原生 confirm（嵌入预览/部分手机 WebView 会拦截原生弹窗） -->
+<div class="overlay" id="confirmOverlay">
+  <div class="modal" style="max-width:380px">
+    <h3 id="confirmTitle">请确认</h3>
+    <p class="sub" id="confirmMsg" style="white-space:pre-line;margin:6px 0 4px;font-size:13px;line-height:1.65;color:var(--ink)"></p>
+    <div class="modal-actions">
+      <button class="btn ghost" id="confirmCancel">取消</button>
+      <button class="btn danger" id="confirmOk">确定</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -762,6 +774,22 @@ const store = {
 };
 
 const $ = id => document.getElementById(id);
+/* 页面内确认弹窗（替代原生 confirm）：确认回调在用户点「确定」后执行 */
+function askConfirm(msg, onOk, opts){
+  opts=opts||{};
+  const ov=$('confirmOverlay');
+  if(!ov){ try{ onOk(); }catch(e){} return; }
+  $('confirmTitle').textContent=opts.title||'请确认';
+  $('confirmMsg').textContent=msg;
+  const ok=$('confirmOk'), cancel=$('confirmCancel');
+  ok.textContent=opts.okText||'确定';
+  ok.className='btn '+(opts.okClass||'danger');
+  const close=()=>{ ov.classList.remove('show'); ok.onclick=null; cancel.onclick=null; ov.onclick=null; };
+  ok.onclick=()=>{ close(); try{ onOk(); }catch(e){} };
+  cancel.onclick=close;
+  ov.onclick=e=>{ if(e.target===ov) close(); };
+  ov.classList.add('show');
+}
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm = w => String(w||'').trim().toLowerCase();
 /* 词性统一为英文缩写（adj./n./v. ...），兼容中文全称与【名】等标记 */
@@ -2622,11 +2650,15 @@ $('exportBtn').addEventListener('click',exportBank);
 $('importBtn').addEventListener('click',()=>$('fileInput').click());
 $('fileInput').addEventListener('change',e=>{ if(e.target.files[0]) importBank(e.target.files[0]); e.target.value=''; });
 $('clearBtn').addEventListener('click',()=>{
-  if(!store.bank.length){ toast('词库已是空的'); return; }
-  if(confirm('确定清空词库吗？清空前会自动做一份备份，可用「恢复备份」找回。')){
+  const count=store.bank.length;
+  if(!count){ toast('词库已是空的'); return; }
+  askConfirm('确定清空词库吗？当前共 '+count+' 个单词。\n清空前会自动备份一份，之后可用「恢复备份」找回。',()=>{
     try{ makeBankBackup(true); }catch(e){}
-    store.bank=[]; renderBank(); updateReviewBadge(); toast('词库已清空（可用「恢复备份」找回）'); if(current) renderResult(current);
-  }
+    try{ if(rv) closeReview(); }catch(e){}
+    store.bank=[];
+    if(store.bank.length){ toast('清空失败：本机存储不可写，请检查浏览器存储权限'); return; }
+    renderBank(); updateReviewBadge(); toast('词库已清空（可用「恢复备份」找回）'); if(current) renderResult(current);
+  },{title:'清空词库', okText:'确定清空'});
 });
 $('restoreBakBtn').addEventListener('click',()=>{
   const bak=readBankBackup();
